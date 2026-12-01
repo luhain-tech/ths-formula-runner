@@ -1,5 +1,7 @@
 # 主助手调用备忘（同花顺公式运行器）
 
+功能和运行要求见仓库根目录的 [README.md](README.md)。本文件只写助手在云电脑上如何调用，避免为新公式重写脚本。
+
 源码正本（持久，刷新云电脑后仍在）：
 
 `/cursor/stores/store-a0e0dfd6-e416-4b46-88d9-32c1800f14a1/ths-formula-runner/`
