@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Local cache and run outputs (rebuildable)
+.cache/
+data/
+runs/
+
+# OS / editor
+.DS_Store
+*.swp
+.idea/
+.vscode/

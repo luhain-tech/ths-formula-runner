@@ -1,0 +1,7 @@
+akshare==1.20.70
+pandas==3.1.2
+numpy
+pyarrow
+requests
+lxml
+html5lib
