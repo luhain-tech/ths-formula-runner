@@ -1,0 +1,2 @@
+{放量突破平台（修正：对比前20日高点与放量）}
+VOL>REF(HHV(VOL,20),1) AND CLOSE>REF(HHV(CLOSE,20),1);

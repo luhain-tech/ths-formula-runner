@@ -1,0 +1,2 @@
+{放量突破平台（原文）。HHV 含当日，CLOSE>HHV(CLOSE,20) 在数学上不成立。}
+VOL>HHV(VOL,20) AND CLOSE>HHV(CLOSE,20);
