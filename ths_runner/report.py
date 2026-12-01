@@ -206,6 +206,14 @@ def write_backtest_outputs(out_dir: Path, payload: dict) -> None:
     )
     lines.append(f"- 状态条件：{summary.get('state_first_only_note')} 本次 state_first_only={summary.get('state_first_only')}。")
     lines.append(f"- 信号前最少 K 线：{summary.get('min_bars_before_signal')}。")
+    if summary.get("hist_start"):
+        lines.append(f"- 历史行情起始（含公式回溯预留）：{summary.get('hist_start')}。")
+    if summary.get("metric_meaning"):
+        lines.append(f"- 指标含义：{summary.get('metric_meaning')}")
+    if summary.get("survivorship"):
+        lines.append(f"- 股池：{summary.get('survivorship')}")
+    if summary.get("limit_caveats"):
+        lines.append(f"- 涨跌停未处理：{summary.get('limit_caveats')}")
     lines.append("")
     lines.append("## 公式")
     lines.append("")

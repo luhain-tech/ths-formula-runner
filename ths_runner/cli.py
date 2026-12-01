@@ -10,7 +10,8 @@ from zoneinfo import ZoneInfo
 from .backtest import DEFAULT_COMMISSION, DEFAULT_SLIP, DEFAULT_STAMP, run_backtest
 from .errors import DataError, FormulaError
 from .parser import parse_formula
-from .paths import ROOT, RUNS, VENV, ensure_cache_dirs
+from . import paths
+from .paths import ROOT, ensure_cache_dirs
 from .report import write_backtest_outputs, write_screen_outputs
 from .screen import run_screen
 
@@ -55,7 +56,7 @@ def make_out_dir(args: argparse.Namespace, mode: str) -> Path:
         name = getattr(args, "name", None) or mode
         # sanitize
         safe = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in name)
-        out = RUNS / f"{stamp}_{safe}"
+        out = paths.runs_dir() / f"{stamp}_{safe}"
     out.mkdir(parents=True, exist_ok=True)
     return out
 
@@ -82,6 +83,11 @@ def cmd_parse(args: argparse.Namespace) -> int:
 
 
 def cmd_screen(args: argparse.Namespace) -> int:
+    if getattr(args, "include_suspended", False):
+        raise DataError(
+            "--include-suspended 尚未实现：目前无法在停牌日改用上一根有效 K 线计算。"
+            "请去掉该参数（默认已排除基准日停牌）。"
+        )
     text = read_formula(args)
     out = make_out_dir(args, "screen")
     log = _log_printer(args.quiet)
@@ -120,11 +126,14 @@ def cmd_backtest(args: argparse.Namespace) -> int:
     log = _log_printer(args.quiet)
     log(f"output={out}")
     state_first = not args.no_state_first_only
+    from .data import resolve_backtest_window
+    start, end = resolve_backtest_window(args.start, args.end, refresh=args.refresh)
+    log(f"window={start}..{end}")
     try:
         payload = run_backtest(
             text,
-            start=args.start,
-            end=args.end,
+            start=start,
+            end=end,
             universe=args.universe,
             hold=args.hold,
             min_bars=args.min_bars,
@@ -146,7 +155,7 @@ def cmd_backtest(args: argparse.Namespace) -> int:
     write_backtest_outputs(out, payload)
     m = payload["metrics"]
     print(
-        f"回测完成 窗口={args.start}..{payload['summary']['last_signal']} "
+        f"回测完成 窗口={start}..{payload['summary']['last_signal']} "
         f"股池={args.universe} 持有={m['hold_days']} "
         f"信号={m['signals_raw']} 成交={m['trades']} 胜率={m['win_rate']} "
         f"均净={m['avg_net']} 输出={out}"
@@ -182,13 +191,21 @@ def build_parser() -> argparse.ArgumentParser:
     ss.add_argument("--universe", default="a-share", help="a-share 或 hs300（默认 a-share）")
     ss.add_argument("--min-bars", type=int, default=60, help="上市/有效 K 线最少根数（默认 60）")
     ss.add_argument("--top", type=int, default=20, help="结果太多时截取前 N（默认 20；matches.csv 仍含全部命中）")
-    ss.add_argument("--include-suspended", action="store_true", help="不过滤基准日无 K 线/零成交（默认排除停牌）")
+    ss.add_argument("--include-suspended", action="store_true", help="尚未实现：加入后会报错退出，不会改用上一根 K 线计算")
     ss.set_defaults(func=cmd_screen)
 
     sb = sub.add_parser("backtest", help="按次日开盘规则回测")
     add_formula(sb)
-    sb.add_argument("--start", default="2024-12-01", help="信号窗口起点（默认 2024-12-01）")
-    sb.add_argument("--end", default="2026-11-30", help="信号窗口终点/数据截止（默认 2026-11-30）")
+    sb.add_argument(
+        "--start",
+        default=None,
+        help="信号窗口起点 YYYY-MM-DD（默认：结束日前约一年）",
+    )
+    sb.add_argument(
+        "--end",
+        default=None,
+        help="信号窗口终点/数据截止 YYYY-MM-DD（默认：最近一个完整交易日）",
+    )
     sb.add_argument("--universe", default="hs300", help="hs300（默认）或 a-share（全市场较重）")
     sb.add_argument("--hold", type=int, default=5, help="持有交易日数（默认 5，可设 10/20）")
     sb.add_argument("--min-bars", type=int, default=120, help="信号前最少 K 线（默认 120）")
