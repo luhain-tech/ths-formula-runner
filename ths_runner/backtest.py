@@ -8,7 +8,15 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 
-from .data import load_hist_pair, load_index, load_or_fetch_universe, now, now_iso, sina_symbol
+from .data import (
+    hist_fetch_start,
+    load_hist_pair,
+    load_index,
+    load_or_fetch_universe,
+    now,
+    now_iso,
+    sina_symbol,
+)
 from .errors import DataError
 from .evaluator import evaluate_formula, first_day, is_st_name, lookback_bars
 from .parser import parse_formula
@@ -69,28 +77,80 @@ def board_flags(row: pd.Series, code: str) -> dict:
     }
 
 
+def reconstruct_official_preclose(raw_close: pd.Series, qfq_close: pd.Series) -> pd.Series:
+    """Ex-rights official previous close from raw and forward-adjusted closes.
+
+    official_preclose[t] = raw_close[t] * qfq_close[t-1] / qfq_close[t]
+    On ordinary days this equals raw_close[t-1]; on an ex-rights day it equals
+    the exchange reference price, not the raw previous close.
+    """
+    raw_close, qfq_close = raw_close.align(qfq_close, fill_value=np.nan)
+    q_prev = qfq_close.shift(1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        pre = raw_close.astype(float) * q_prev.astype(float) / qfq_close.astype(float)
+    return pre.replace([np.inf, -np.inf], np.nan)
+
+
+def _pct_series_as_percent(pct: pd.Series) -> pd.Series:
+    """Normalize a percent-change series to percent units (1.23 means 1.23%)."""
+    s = pd.to_numeric(pct, errors="coerce")
+    sample = s.dropna().abs()
+    if len(sample) and float(sample.median()) <= 1.0:
+        return s * 100.0
+    return s
+
+
 def merge_qfq_raw(qfq: pd.DataFrame, raw: pd.DataFrame) -> pd.DataFrame:
     df = qfq.sort_values("date").copy()
     raw = raw.sort_values("date").copy()
-    raw = raw[["date", "open", "high", "low", "close", "volume"]].rename(
+    keep = ["date", "open", "high", "low", "close", "volume"]
+    extras = [c for c in ("preclose", "pct_chg") if c in raw.columns]
+    raw_part = raw[keep + extras].rename(
         columns={
             "open": "raw_open",
             "high": "raw_high",
             "low": "raw_low",
             "close": "raw_close",
             "volume": "raw_volume",
+            "preclose": "src_preclose",
+            "pct_chg": "src_pct_chg",
         }
     )
-    df = df.merge(raw, on="date", how="left")
-    df["raw_preclose"] = df["raw_close"].shift(1)
+    df = df.merge(raw_part, on="date", how="left")
+    factor_pre = reconstruct_official_preclose(df["raw_close"], df["close"])
+    raw_shift = df["raw_close"].shift(1)
+    official_pre = factor_pre.copy()
+    pre_source = pd.Series("factor_qfq_raw", index=df.index)
+    if "src_preclose" in df.columns:
+        src_pre = pd.to_numeric(df["src_preclose"], errors="coerce")
+        use = src_pre.notna() & (src_pre > 0)
+        official_pre = official_pre.where(~use, src_pre)
+        pre_source = pre_source.where(~use, "source_preclose")
+    elif "src_pct_chg" in df.columns:
+        pct = _pct_series_as_percent(df["src_pct_chg"])
+        derived = np.where(
+            pd.notna(pct) & (df["raw_close"] > 0) & (pct != -100),
+            df["raw_close"] / (1.0 + pct / 100.0),
+            np.nan,
+        )
+        derived = pd.Series(derived, index=df.index)
+        use = derived.notna() & (derived > 0)
+        official_pre = official_pre.where(~use, derived)
+        pre_source = pre_source.where(~use, "source_pct_chg")
+    # Last resort when both factor and source are missing (e.g. first bar).
+    official_pre = official_pre.where(official_pre.notna() & (official_pre > 0), raw_shift)
+    pre_source = pre_source.where(official_pre.notna(), "raw_prev_close")
+    df["official_preclose"] = official_pre
+    df["raw_preclose"] = official_pre  # used by board_flags callers / diagnostics
+    df["preclose_source"] = pre_source
     df["official_pct"] = np.where(
-        df["raw_preclose"] > 0,
-        (df["raw_close"] / df["raw_preclose"] - 1.0) * 100.0,
+        official_pre > 0,
+        (df["raw_close"] / official_pre - 1.0) * 100.0,
         np.nan,
     )
     df["official_open_pct"] = np.where(
-        df["raw_preclose"] > 0,
-        (df["raw_open"] / df["raw_preclose"] - 1.0) * 100.0,
+        official_pre > 0,
+        (df["raw_open"] / official_pre - 1.0) * 100.0,
         np.nan,
     )
     return df
@@ -388,7 +448,7 @@ def run_backtest(
     signals: dict[str, pd.Series] = {}
     load_fail = 0
     skipped_st = 0
-    hist_start = "2022-01-01"
+    hist_start = hist_fetch_start(start, min_bars=min_bars, lookback=needed)
     rows = univ.to_dict("records")
     _log(f"loading {len(rows)} stocks for backtest {start}..{end} hold={hold}")
     for i, row in enumerate(rows, 1):
@@ -562,7 +622,7 @@ def run_backtest(
         "formula_lookback": needed,
         "state_first_only": state_first_only,
         "state_first_only_note": (
-            "连续多日为真的条件默认只在条件首日开仓（--state-first-only）。"
+            "连续多日为真的条件默认只在条件首日开仓。"
             "CROSS 本身已是触发型，再套用首日通常无影响。"
             "若要与“每个信号日都开仓”的旧回测对齐，请加 --no-state-first-only。"
         ),
@@ -574,10 +634,14 @@ def run_backtest(
         },
         "rules": (
             "信号与收益用前复权价格；涨跌停判断用不复权开高低收。"
+            "涨跌停优先使用行情源提供的前收盘/涨跌幅；若无，则用前复权与不复权收盘价还原除权日参考价。"
+            "ST 股票 5% 涨跌幅限制、注册制次新股上市前五日不设涨跌停，本程序尚未处理。"
             "入场：信号日次日（下一指数交易日）开盘买入；当日停牌或开盘涨停则跳过。"
-            f"出场：买入后再持有 {hold} 个交易日，于下一开盘卖出；"
+            f"出场：买入后再持有 {hold} 个交易日，于该日开盘卖出；"
             "若卖出日一字跌停或停牌，最多再推迟 10 个交易日。"
             "同一只股票持仓期内若再出信号仍单独计为一笔。"
+            "下列指标均为每笔成交的平均净收益，不是按资金复利计算的组合净值。"
+            "沪深300（或所选股池）使用回测结束时的成分名单回看历史，存在存活者偏差。"
         ),
         "price_adjust": "信号与收益：前复权；涨跌停：不复权。",
         "bar_source": (
@@ -585,6 +649,16 @@ def run_backtest(
             "备选腾讯 ak.stock_zh_a_hist_tx。指数为 ak.index_zh_daily_sina(symbol='sh000300')。"
         ),
         "hhv_llv": "HHV/LLV 窗口含当日，故 CLOSE>HHV(CLOSE,N) 在数学上不成立。",
+        "hist_start": hist_start,
+        "survivorship": (
+            "股池为回测结束时点的成分（当前名单），不是历史逐期成分，存在存活者偏差。"
+        ),
+        "metric_meaning": (
+            "胜率、平均净收益等指标按每笔成交等权平均，不是账户按资金复利后的组合净值。"
+        ),
+        "limit_caveats": (
+            "ST 的 5% 涨跌幅和次新股前五日不设涨跌停尚未处理。"
+        ),
         "formula_text": formula_text,
         "metrics": metrics,
         "baseline": baseline,

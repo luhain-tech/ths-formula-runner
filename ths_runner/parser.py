@@ -169,6 +169,38 @@ class Parser:
         return args
 
 
+def _walk_calls(node: Node):
+    if isinstance(node, Call):
+        yield node
+        for arg in node.args:
+            yield from _walk_calls(arg)
+    elif isinstance(node, BinOp):
+        yield from _walk_calls(node.left)
+        yield from _walk_calls(node.right)
+    elif isinstance(node, UnaryOp):
+        yield from _walk_calls(node.expr)
+    elif isinstance(node, Assign):
+        yield from _walk_calls(node.expr)
+
+
+def check_supported_functions(program: Program) -> None:
+    """Raise FormulaError if the program calls a function that is not implemented."""
+    from .functions import FUNCTIONS, normalize_name
+
+    for stmt in program.statements:
+        for node in _walk_calls(stmt):
+            key = normalize_name(node.name)
+            if key not in FUNCTIONS:
+                raise FormulaError(
+                    f"不支持的函数 {node.name}()",
+                    line=node.line,
+                    col=node.col,
+                    func=node.name,
+                )
+
+
 def parse_formula(text: str) -> Program:
     tokens = tokenize(text)
-    return Parser(tokens, source=text).parse()
+    program = Parser(tokens, source=text).parse()
+    check_supported_functions(program)
+    return program
