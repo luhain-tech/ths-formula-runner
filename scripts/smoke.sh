@@ -1,8 +1,17 @@
 #!/usr/bin/env bash
 # Acceptance smokes against previously verified results.
+# Dates are pinned so the run is reproducible; everyday backtest defaults
+# now use the latest complete session and about one year earlier.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CACHE="${THS_RUNNER_CACHE:-/workspace/ths-formula-runner-cache}"
+# Prefer the explicit env var; otherwise reuse the cloud-box cache if present.
+if [[ -n "${THS_RUNNER_CACHE:-}" ]]; then
+  CACHE="$THS_RUNNER_CACHE"
+elif [[ -d /workspace/ths-formula-runner-cache ]]; then
+  CACHE="/workspace/ths-formula-runner-cache"
+else
+  CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/ths-formula-runner"
+fi
 PY="$CACHE/.venv/bin/python"
 if [[ ! -x "$PY" ]]; then
   echo "venv missing; run $ROOT/setup_env.sh first" >&2
