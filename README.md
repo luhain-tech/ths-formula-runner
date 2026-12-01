@@ -9,14 +9,14 @@
 日常需求通常是：「把这条公式在最近一个交易日跑一遍选股」，或「用近一两年真实行情回测，看历史上怎么表现」。本程序按这个目标设计：
 
 - 读入公式（文件、命令行文本或标准输入）
-- 先检查语法；遇到还不支持的函数会立刻报错，不会假装跑完
+- 先检查语法和是否支持该函数；遇到还不支持的函数会立刻报错（退出码 2），不会假装跑完
 - 用公开行情数据完成选股或回测
 - 把命中列表、交易明细和中文说明写到结果目录
 - 取不到数据就失败并写明原因，不用假数据顶上
 
 ## 功能
 
-**语法检查**（`parse`）：只编译公式，不联网取数。适合先确认公式能不能被本程序识别。
+**语法检查**（`parse`）：编译公式，并检查用到的函数是否已实现，不联网取数。适合先确认公式能不能被本程序识别和运行。
 
 **选股**（`screen`）：在指定交易日对股池逐只计算，输出命中列表。
 
@@ -33,9 +33,12 @@
 - 默认股池是沪深 300（全市场也能跑，但更重、更慢）
 - 默认「状态类」条件只在**首次满足**那天开仓；若要每个满足日都开仓，加 `--no-state-first-only`
 - 开盘涨停或停牌则跳过买入；一字跌停或停牌时，卖出最多推迟 10 个交易日
-- 信号和收益率用**前复权**，涨跌停判断用**不复权**
+- 信号和收益率用**前复权**，涨跌停判断用**不复权**。优先用行情源提供的前收盘/涨跌幅；没有时再用前复权与不复权收盘价还原除权日参考价
+- **尚未处理：** ST 股票 5% 涨跌幅、注册制次新股上市前五日不设涨跌停
 - 默认成本：买卖佣金各 0.03%、卖出印花税 0.05%、单边滑点 0.01%（来回约 0.13%）
 - 同时给出同期沪深 300、等权股池（同样扣成本）以及「无条件持有」基线，便于对照，不是荐股
+- 胜率、平均净收益等是**每笔成交的等权平均**，不是按资金复利得到的组合净值
+- 沪深 300 股池使用**回测结束时的成分**回看历史，存在存活者偏差（被调出的股票不会出现在更早的日期里）
 
 ## 尚未支持
 
@@ -52,9 +55,9 @@
 
 - **系统**：Linux 或 macOS 更省事（附带 `setup_env.sh`）。只要有 Python，也可以在其他系统用命令行运行。
 - **Python**：3.10 或更高（开发与验证环境为 Python 3.13）。
-- **依赖库**：见 `requirements.txt`，主要包括 AKShare 1.20.70、pandas、numpy、pyarrow、requests 等。首次安装需要能访问 PyPI，或使用你自己的镜像。
+- **依赖库**：见 `requirements.txt`（已钉版本，主要包括 AKShare 1.20.70、pandas 3.1.2、numpy 2.5.5、pyarrow 26.0.1、requests 等）。首次安装需要能访问 PyPI，或使用你自己的镜像。
 - **网络**：选股和回测需要访问公开行情源（新浪财经、中证指数等）。源站故障时程序会失败并说明原因。
-- **磁盘**：默认把虚拟环境、行情缓存和运行结果写到 `/workspace/ths-formula-runner-cache/`，请保证该路径可写。缓存和结果不会写入本仓库。
+- **磁盘**：虚拟环境、行情缓存和运行结果写在缓存根目录，不会写入本仓库。缓存根目录的选择顺序：环境变量 `THS_RUNNER_CACHE`；若 `/workspace/ths-formula-runner-cache` 已存在且可写（或 `/workspace` 可写），仍用该目录，以免打乱云电脑上的现有缓存；否则用 `$XDG_CACHE_HOME/ths-formula-runner` 或 `~/.cache/ths-formula-runner`（Windows 为 `%LOCALAPPDATA%\ths-formula-runner`）。请保证所选路径可写。
 
 ## 安装
 
@@ -64,7 +67,7 @@ cd ths-formula-runner
 bash setup_env.sh
 ```
 
-`setup_env.sh` 会在 `/workspace/ths-formula-runner-cache/.venv` 创建虚拟环境并安装依赖。若该目录已有环境，则只更新依赖。
+`setup_env.sh` 按上面的规则确定缓存根目录，在其中的 `.venv` 创建虚拟环境并安装依赖。若该目录已有环境，则只更新依赖。也可以先设置 `THS_RUNNER_CACHE` 再运行脚本。
 
 也可以自己建立虚拟环境：
 
@@ -74,7 +77,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-若使用项目目录里的 `.venv`，下面命令中的 `PY` 请改成 `.venv/bin/python`。行情缓存和结果目录目前仍是 `/workspace/ths-formula-runner-cache/`。
+若使用项目目录里的 `.venv`，下面命令中的 `PY` 请改成 `.venv/bin/python`。行情缓存和运行结果仍写到上面的缓存根目录（可用 `THS_RUNNER_CACHE` 覆盖）。
 
 ## 怎么用
 
@@ -83,6 +86,7 @@ pip install -r requirements.txt
 ```bash
 PY=/workspace/ths-formula-runner-cache/.venv/bin/python
 # 或：PY=.venv/bin/python
+# 或：PY="$THS_RUNNER_CACHE/.venv/bin/python"
 ```
 
 公式可以来自文件（`--formula`）、命令行文本（`--formula-text`）或标准输入。`--formula` 也可以直接写 `formulas/` 目录下的文件名。
@@ -111,8 +115,8 @@ $PY run.py screen --formula-text 'CROSS(C,MA(C,20)) AND C>O;' --date 2026-11-30 
 | `--min-bars` | 60 | 有效 K 线不足则排除 |
 | `--top` | 20 | 说明文档只展示前 N 只；`matches.csv` 含全部命中 |
 | `--include-st` | 关 | 加上后不再按名称排除 ST / \*ST / 退 |
-| `--include-suspended` | 关 | 加上后不排除基准日停牌 |
-| `--refresh` | 关 | 忽略缓存，重新拉名单与行情 |
+| `--include-suspended` | 未实现 | 加上后会报错退出；目前不能在停牌日改用上一根 K 线计算 |
+| `--refresh` | 关 | 忽略缓存，重新拉名单与行情。不加时，名单和指数会在自然日变更后自动刷新；选股默认基准日也会对齐到真正的最近完整交易日 |
 | `--out` / `--name` | 自动 | 指定输出目录，或只用任务名自动建目录 |
 
 若命中数量很多，并且公式里有「区间振幅」「当前价位置」这类赋值，说明文档会按综合分排序后截取前 N 只，并在摘要里写明总命中数和排序规则；否则按代码排序。
@@ -120,15 +124,15 @@ $PY run.py screen --formula-text 'CROSS(C,MA(C,20)) AND C>O;' --date 2026-11-30 
 ### 回测
 
 ```bash
-$PY run.py backtest --formula formulas/formula6_fixed.ths --start 2024-12-01 --end 2026-11-30 --universe hs300 --hold 5
+$PY run.py backtest --formula formulas/formula6_fixed.ths --universe hs300 --hold 5
 
-# 每个信号日都开仓（与默认「只计条件首次成立」相对）
+# 指定窗口；每个信号日都开仓（与默认「只计条件首次成立」相对）
 $PY run.py backtest --formula formulas/ma_bull.ths --start 2024-12-01 --end 2026-11-30 --universe hs300 --hold 5 --no-state-first-only
 ```
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
-| `--start` / `--end` | `2024-12-01` / `2026-11-30` | 信号窗口；`--end` 同时也是数据截止日 |
+| `--start` / `--end` | 结束日前约一年 / 最近完整交易日 | 信号窗口；`--end` 同时也是数据截止日。历史行情会再从 `--start` 向前多取一段，供公式回溯和最少 K 线使用（不再写死从 2022-01-01 起） |
 | `--universe` | `hs300` | 也可设为 `a-share` |
 | `--hold` | 5 | 持有交易日数 |
 | `--min-bars` | 120 | 信号前最少 K 线根数 |
@@ -139,6 +143,8 @@ $PY run.py backtest --formula formulas/ma_bull.ths --start 2024-12-01 --end 2026
 ## 公式写法：已支持与注意点
 
 **语法**：赋值 `:=` 与 `:`；分号 `;`；注释 `{ }` 与 `//`；`AND` / `OR` / `NOT`；比较与四则运算；括号。也接受全角标点和 HTML 实体（例如 `&gt;`）。
+
+本程序把 `=` 和 `==` 都当作**相等比较**（例如 `STRFIND(STKNAME,'ST',1)=0`）。这与同花顺官方「`=` 与 `:=` 都是赋值，比较请用 `==`」不同；官方写法 `A=MA(C,5);` 在本程序里不会被当成赋值。请用 `:=` 或 `:` 做赋值。
 
 **函数**：`ABS`、`REF`、`MA`、`EMA`、`SMA(X,N,M)`、`CROSS`、`HHV`、`LLV`、`IF`、`STRFIND`。
 
@@ -166,11 +172,11 @@ $PY run.py backtest --formula formulas/ma_bull.ths --start 2024-12-01 --end 2026
 
 结果文件会注明来源、接口、拉取时间（Asia/Shanghai，北京时间）、区间和股池。东方财富 push2、上交所名单在开发环境中不稳定，因此不用作主源。
 
-行情缓存写在 `/workspace/ths-formula-runner-cache/data/`。
+行情缓存写在缓存根目录下的 `data/`。选股的短窗口日线与回测用的长历史分开存放，短缓存不会当成全部上市历史。名单和指数缓存跨自然日后会自动刷新；选股默认基准日在当天 15:00（Asia/Shanghai）前不用当天 K 线。
 
 ## 结果在哪里
 
-默认目录：`/workspace/ths-formula-runner-cache/runs/<时间戳_任务名>/`
+默认目录：`<缓存根目录>/runs/<时间戳_任务名>/`（云电脑上通常是 `/workspace/ths-formula-runner-cache/runs/...`）
 
 每个任务至少包含：
 
@@ -186,7 +192,7 @@ $PY tests/test_interpreter.py
 bash scripts/smoke.sh
 ```
 
-冒烟脚本会按以往验证过的案例再跑一遍选股和回测，需要已经装好环境，并且能够访问行情源。
+冒烟脚本会按以往验证过的案例再跑一遍选股和回测，需要已经装好环境，并且能够访问行情源。脚本里的回测日期是写死的，方便对照旧结果；日常使用不必再写 `--start` / `--end`。
 
 ## 给助手的调用说明
 

@@ -1,7 +1,7 @@
 akshare==1.20.70
 pandas==3.1.2
-numpy
-pyarrow
-requests
-lxml
-html5lib
+numpy==2.5.5
+pyarrow==26.0.1
+requests==2.34.2
+lxml==6.2.1
+html5lib==1.1
